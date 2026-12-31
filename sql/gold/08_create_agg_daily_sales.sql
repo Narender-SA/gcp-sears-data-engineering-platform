@@ -1,29 +1,43 @@
+
 CREATE OR REPLACE TABLE
 `project-2425d17e-9385-4676-aab.sears_gold.agg_daily_sales`
 AS
 
+-- 1. Aggregate sales independently
 WITH sales AS (
+
     SELECT
         order_date AS business_date,
         currency,
 
-        SUM(gross_sales) AS gross_sales,
-        SUM(discount_amount) AS discount_amount,
+        -- Exclude cancelled orders from sales metrics
+        SUM(
+            IF(order_status = 'CANCELLED', 0, gross_sales)
+        ) AS gross_sales,
+
+        SUM(
+            IF(order_status = 'CANCELLED', 0, discount_amount)
+        ) AS discount_amount,
 
         SUM(sales_eligible_net_amount)
             AS net_sales,
 
-        COUNT(DISTINCT order_id) AS order_count
+        COUNTIF(order_status != 'CANCELLED')
+            AS order_count
 
     FROM
     `project-2425d17e-9385-4676-aab.sears_gold.fact_orders`
 
     WHERE is_deleted = FALSE
 
-    GROUP BY business_date, currency
+    GROUP BY
+        business_date,
+        currency
 ),
 
+-- 2. Aggregate successful and failed payments
 payments AS (
+
     SELECT
         payment_date AS business_date,
         currency,
@@ -39,15 +53,20 @@ payments AS (
     FROM
     `project-2425d17e-9385-4676-aab.sears_gold.fact_payments`
 
-    GROUP BY business_date, currency
+    GROUP BY
+        business_date,
+        currency
 ),
 
+-- 3. Aggregate successful and failed refunds
 refunds AS (
+
     SELECT
         refund_date AS business_date,
         currency,
 
-        SUM(successful_refund_amount) AS refund_amount,
+        SUM(successful_refund_amount)
+            AS refund_amount,
 
         COUNTIF(refund_status = 'SUCCESS')
             AS successful_refund_count,
@@ -58,48 +77,77 @@ refunds AS (
     FROM
     `project-2425d17e-9385-4676-aab.sears_gold.fact_refunds`
 
-    GROUP BY business_date, currency
+    GROUP BY
+        business_date,
+        currency
 ),
 
+-- 4. Combine independent daily aggregations
 combined AS (
+
     SELECT
-        COALESCE(s.business_date, p.business_date, r.business_date)
-            AS business_date,
 
-        COALESCE(s.currency, p.currency, r.currency)
-            AS currency,
+        COALESCE(
+            s.business_date,
+            p.business_date,
+            r.business_date
+        ) AS business_date,
 
-        COALESCE(s.gross_sales, 0) AS gross_sales,
-        COALESCE(s.discount_amount, 0) AS discount_amount,
-        COALESCE(s.net_sales, 0) AS net_sales,
-        COALESCE(s.order_count, 0) AS order_count,
+        COALESCE(
+            s.currency,
+            p.currency,
+            r.currency
+        ) AS currency,
 
-        COALESCE(p.collected_revenue, 0) AS collected_revenue,
+        COALESCE(s.gross_sales, 0)
+            AS gross_sales,
+
+        COALESCE(s.discount_amount, 0)
+            AS discount_amount,
+
+        COALESCE(s.net_sales, 0)
+            AS net_sales,
+
+        COALESCE(s.order_count, 0)
+            AS order_count,
+
+        COALESCE(p.collected_revenue, 0)
+            AS collected_revenue,
+
         COALESCE(p.successful_payment_count, 0)
             AS successful_payment_count,
+
         COALESCE(p.failed_payment_count, 0)
             AS failed_payment_count,
 
-        COALESCE(r.refund_amount, 0) AS refund_amount,
+        COALESCE(r.refund_amount, 0)
+            AS refund_amount,
+
         COALESCE(r.successful_refund_count, 0)
             AS successful_refund_count,
+
         COALESCE(r.failed_refund_count, 0)
             AS failed_refund_count
 
     FROM sales s
 
     FULL OUTER JOIN payments p
+
         ON s.business_date = p.business_date
        AND s.currency = p.currency
 
     FULL OUTER JOIN refunds r
+
         ON COALESCE(s.business_date, p.business_date)
             = r.business_date
+
        AND COALESCE(s.currency, p.currency)
             = r.currency
 )
 
+-- 5. Final daily business metrics
 SELECT
+
     business_date,
     currency,
 
